@@ -117,3 +117,22 @@ cutoff 8 Å, 3 layers, 3-seed ensembles): the diabatic head (M = 6–8) lowered 
 test RMSE by 20–41 % relative to the local head, and supervising excitation energies lowered it
 further for every molecule and both M tested. Tests: `tests/test_transition_global.py`,
 `tests/test_transition_diabatic.py`.
+
+### Excited-state forces through the diabatic head (`excitation_forces`)
+
+With `diabatic_states > 0` the backend can also return
+`excitation_forces = -d(E_1 - E_0)/dR` for the lowest adiabatic excited state
+(eigenvalue 0 of the diabatic Hamiltonian), obtained by autograd through the
+broadened `eigh`. Supply `excitation_forces.npy` `[samples, atoms, 3]`
+(= `F_S1 - F_S0`, energy/length units) and add a loss weight:
+
+```yaml
+training:
+  loss_weights: {transition_charges: 1.0e4, transition_dipole: 400, excitation_energies: 1000, excitation_forces: 1000}
+```
+
+During training the gradient is built with `create_graph=True`, so the force
+term back-propagates into the network (second-order autograd; roughly 1.5x the
+cost per step). An S1 potential follows by pairing with any ground-state model:
+`E_S1 = E_S0 + ΔE_1`, `F_S1 = F_S0 + excitation_forces`. Only the lowest
+excited state is supported; higher roots need their own gradient labels.

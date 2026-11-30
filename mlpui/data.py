@@ -21,7 +21,9 @@ class NpyDataset(Dataset):
                # excited-state 0->n transition properties, trailing state axis (sign per state is arbitrary)
                "transition_charges", "transition_dipole",
                # excitation energies E_n - E_0 [samples, states] (energy unit), same state axis
-               "excitation_energies")
+               "excitation_energies",
+               # -d(E_1 - E_0)/dR of the lowest excited state = F_S1 - F_S0 [samples, atoms, 3]
+               "excitation_forces")
     mm_fields = ("mm_pos", "mm_charges", "mm_offsets")
     baseline_fields = ("baseline_energy", "baseline_forces", "baseline_mm_forces", "baseline_mm_potential", "baseline_mm_potential_gradient")
 
@@ -84,7 +86,7 @@ class NpyDataset(Dataset):
             raise ValueError("z.npy must contain integer atomic numbers 1..118; padding is unsupported")
         shapes = {
             "energy": ((self.size,), (self.size, 1)),
-            "forces": (pos.shape,), "charges": (atomic_shape, atomic_shape + (1,)),
+            "forces": (pos.shape,), "excitation_forces": (pos.shape,), "charges": (atomic_shape, atomic_shape + (1,)),
             "dipole": ((self.size, 3),), "stress": ((self.size, 3, 3),),
             "cell": ((self.size, 3, 3),), "pbc": ((self.size, 3),),
             "charge": ((self.size,), (self.size, 1)), "spin": ((self.size,),),
@@ -175,7 +177,7 @@ class NpyDataset(Dataset):
         for name, values in self.arrays.items():
             if name in ("offsets", "mm_offsets"):
                 continue
-            key = atomic if name in ("z", "pos", "forces", "charges", "baseline_forces", "transition_charges") else index
+            key = atomic if name in ("z", "pos", "forces", "excitation_forces", "charges", "baseline_forces", "transition_charges") else index
             if name in ("mm_pos", "mm_charges", "mm_forces", "mm_potential", "mm_potential_gradient", "gas_mm_potential", "gas_mm_potential_gradient", "baseline_mm_forces", "baseline_mm_potential", "baseline_mm_potential_gradient"):
                 key = slice(*self.arrays["mm_offsets"][index:index + 2]) if self.mm_ragged else index
             value = values if name == "z" and not self.ragged and values.ndim == 1 else values[key]
@@ -185,6 +187,7 @@ class NpyDataset(Dataset):
                 sample[name] = sample[name] * self.length_scale
         for name, factor in (("energy", self.energy_scale), ("excitation_energies", self.energy_scale),
                              ("forces", self.energy_scale / self.length_scale * (-1 if self.gradients else 1)),
+                             ("excitation_forces", self.energy_scale / self.length_scale),
                              ("stress", self.energy_scale / self.length_scale ** 3),
                              # e*length: follows the position conversion so that mu = sum q r holds
                              ("transition_dipole", self.length_scale)):

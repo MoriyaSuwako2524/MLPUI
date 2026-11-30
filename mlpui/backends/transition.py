@@ -31,7 +31,7 @@ class TransitionBackend(ModelBackend):
     label = 'TensorNet transition charges / dipoles'
     web_supported = False
     supports_evaluation_artifacts = False
-    training_targets = ('transition_charges', 'transition_dipole', 'excitation_energies')
+    training_targets = ('transition_charges', 'transition_dipole', 'excitation_energies', 'excitation_forces')
     supports_batching = True
 
     def metadata(self):
@@ -185,7 +185,23 @@ class TransitionBackend(ModelBackend):
     def forward(self, model, inputs, properties):
         if set(properties) - set(self.training_targets):
             raise ValueError('Unsupported transition property')
-        return model(**inputs, properties=properties)
+        if 'excitation_forces' not in set(properties):
+            return model(**inputs, properties=properties)
+        # -d(E_1 - E_0)/dR of the lowest adiabatic excited state (diabatic eigenvalue 0).
+        if not getattr(model, 'diabatic', 0):
+            raise ValueError('excitation_forces requires diabatic_states > 0')
+        inputs = dict(inputs)
+        pos = inputs['pos']
+        if not pos.requires_grad:
+            pos = pos.detach().requires_grad_(True)
+            inputs['pos'] = pos
+        rest = tuple(p for p in properties if p != 'excitation_forces')
+        with torch.enable_grad():
+            out = model(**inputs, properties=rest)
+            e1 = out['excitation_energies'][..., 0].sum()
+            grad, = torch.autograd.grad(e1, pos, create_graph=model.training)
+        out['excitation_forces'] = -grad
+        return out
 
     # ---- phase --------------------------------------------------------------
     def align_targets(self, model, predictions, targets, weights):
