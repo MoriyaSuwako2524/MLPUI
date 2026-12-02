@@ -43,7 +43,9 @@ class TransitionBackend(ModelBackend):
         return dict(schema_version=1, architecture='tensornet_transition_v1', precision=32,
                     embedding_dimension=128, num_layers=2, num_rbf=32, max_num_neighbors=64,
                     cutoff_upper=5.0, num_states=1, atomic_dipoles=False, atom_index_embedding=0,
-                    global_basis=0, diabatic_states=0,
+                    global_basis=0, diabatic_states=0, backbone='tensornet', newtonnet_n_basis=20,
+                    mace_max_ell=3, mace_max_L=1, mace_correlation=3, mace_avg_num_neighbors=10.0,
+                    mace_atomic_numbers=[1, 5, 6, 7, 8, 9, 15, 16, 17],
                     units={'length': 'angstrom', 'charge': 'e', 'dipole': 'e*angstrom'})
 
     def _config(self, supplied):
@@ -64,6 +66,13 @@ class TransitionBackend(ModelBackend):
             raise ValueError('cutoff_upper must be finite and positive')
         if type(config['atomic_dipoles']) is not bool:
             raise ValueError('atomic_dipoles must be boolean')
+        if config['backbone'] not in ('tensornet', 'newtonnet', 'mace'):
+            raise ValueError('backbone must be one of tensornet, newtonnet, mace')
+        if config['atomic_dipoles'] and config['backbone'] != 'tensornet':
+            raise ValueError('atomic_dipoles is only implemented for the tensornet backbone')
+        for key in ('newtonnet_n_basis', 'mace_max_ell', 'mace_max_L', 'mace_correlation'):
+            if type(config[key]) is not int or config[key] < (0 if key == 'mace_max_L' else 1):
+                raise ValueError(f'{key} must be a positive integer')
         if type(config['atom_index_embedding']) is not int or config['atom_index_embedding'] < 0:
             raise ValueError('atom_index_embedding must be a non-negative integer (0 disables it; '
                              'otherwise the maximum number of atoms per structure)')

@@ -136,3 +136,27 @@ term back-propagates into the network (second-order autograd; roughly 1.5x the
 cost per step). An S1 potential follows by pairing with any ground-state model:
 `E_S1 = E_S0 + ΔE_1`, `F_S1 = F_S0 + excitation_forces`. Only the lowest
 excited state is supported; higher roots need their own gradient labels.
+
+### Alternative backbones (`backbone: tensornet | newtonnet | mace`)
+
+The transition heads (local, `global_basis`, `diabatic_states`, `excitation_forces`) only need
+invariant per-atom features, so the representation network is interchangeable:
+
+```yaml
+model_config:
+  backbone: newtonnet        # or mace; default tensornet (old checkpoints load unchanged)
+  embedding_dimension: 192   # NewtonNet n_features / MACE num_channels
+  num_layers: 3              # NewtonNet interactions / MACE interactions
+  cutoff_upper: 8.0          # NewtonNet cutoff / MACE r_max
+  newtonnet_n_basis: 20
+  mace_max_ell: 3
+  mace_max_L: 1
+  mace_correlation: 3
+  mace_avg_num_neighbors: 22.5
+  mace_atomic_numbers: [1, 5, 6, 7, 8, 9, 15, 16, 17]
+```
+
+NewtonNet contributes its final `atom_node` features; MACE its final-layer `num_channels x 0e`
+scalars (nonperiodic graph built inside the model). `num_rbf`/`max_num_neighbors` apply to
+TensorNet only, and `atomic_dipoles` requires the TensorNet backbone. The total-charge input is
+used only by TensorNet.

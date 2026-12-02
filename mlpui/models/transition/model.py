@@ -96,10 +96,28 @@ class TransitionTensorNet(nn.Module):
         self.register_buffer('transition_schema', torch.tensor(1, dtype=torch.long))
         width, states = config['embedding_dimension'], config['num_states']
         self.num_states = states
-        self.representation = TensorNet(
-            hidden_channels=width, num_layers=config['num_layers'], num_rbf=config['num_rbf'],
-            max_num_neighbors=config['max_num_neighbors'], cutoff_upper=config['cutoff_upper'],
-            static_shapes=False, equivariance_invariance_group='O(3)', dtype=dtype)
+        self.backbone = config.get('backbone', 'tensornet')
+        if self.backbone == 'tensornet':
+            self.representation = TensorNet(
+                hidden_channels=width, num_layers=config['num_layers'], num_rbf=config['num_rbf'],
+                max_num_neighbors=config['max_num_neighbors'], cutoff_upper=config['cutoff_upper'],
+                static_shapes=False, equivariance_invariance_group='O(3)', dtype=dtype)
+        elif self.backbone == 'newtonnet':
+            from .backbones import NewtonNetBackbone
+            self.representation = NewtonNetBackbone(width, config['num_layers'], config['cutoff_upper'],
+                                                    config.get('newtonnet_n_basis', 20))
+        elif self.backbone == 'mace':
+            from .backbones import MACEBackbone, MACE_ELEMENTS
+            self.representation = MACEBackbone(
+                width, config['num_layers'], config['cutoff_upper'], config['precision'],
+                max_ell=config.get('mace_max_ell', 3), max_L=config.get('mace_max_L', 1),
+                correlation=config.get('mace_correlation', 3),
+                avg_num_neighbors=config.get('mace_avg_num_neighbors', 10.0),
+                elements=config.get('mace_atomic_numbers', MACE_ELEMENTS))
+        else:
+            raise ValueError(f'Unknown transition backbone {self.backbone!r}')
+        if config['atomic_dipoles'] and self.backbone != 'tensornet':
+            raise ValueError('atomic_dipoles is only implemented for the tensornet backbone')
         self.index_embedding = None
         if config.get('atom_index_embedding', 0):
             self.index_embedding = nn.Embedding(config['atom_index_embedding'], width, dtype=dtype)
@@ -155,6 +173,8 @@ class TransitionTensorNet(nn.Module):
 
     def __setstate__(self, state):
         super().__setstate__(state)
+        if 'backbone' not in self.__dict__:         # serialized before alternative backbones existed
+            self.backbone = 'tensornet'
         if 'index_embedding' not in self._modules:   # serialized before atom_index_embedding existed
             self.index_embedding = None
             self.config.setdefault('atom_index_embedding', 0)
@@ -266,7 +286,10 @@ class TransitionTensorNet(nn.Module):
         charge = charge.reshape(-1)
         if charge.numel() != count:
             raise ValueError('Supply one total QM charge per structure')
-        x, _, _, _, _ = self.representation(z, pos, batch, q=charge)
+        if getattr(self, 'backbone', 'tensornet') == 'tensornet':
+            x, _, _, _, _ = self.representation(z, pos, batch, q=charge)
+        else:
+            x = self.representation(z, pos, batch, count)
         counts = torch.bincount(batch, minlength=count)
         index = None
         if self.index_embedding is not None:
