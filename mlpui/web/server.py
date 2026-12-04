@@ -15,6 +15,7 @@ from uuid import uuid4
 from mlpui.web.config import normalize, inspect_data, presets, backend_metadata
 from mlpui.web.worker import write_json, read_json
 from mlpui.web.datasets import DatasetManager
+from mlpui.web.prediction import PREDICTION_FILES
 
 RUNNING = {"starting", "running", "stopping"}
 ACTIVE = RUNNING | {"queued"}
@@ -248,7 +249,7 @@ def make_server(root, port=8675, host="127.0.0.1"):
                     import torch
                     return self.respond({"models": presets(), "backends": backend_metadata(), "cuda": torch.cuda.is_available(),
                                          "root": str(manager.root)})
-                match = re.fullmatch(r"/api/jobs/([a-f0-9]{32})(?:/(log|config|evaluation|prediction|(?:energy|forces|offsets)\.npy|model|best|plots/(?:energy|forces|charges|dipole|stress|mm_forces|mm_potential|mm_potential_gradient)\.(?:png|svg)|artifacts/[a-z][a-z0-9_]*\.(?:npy|json)|checkpoints/epoch_[0-9]{6,}\.pt))?", path)
+                match = re.fullmatch(r"/api/jobs/([a-f0-9]{32})(?:/(log|config|evaluation|prediction|(?:energy|forces|offsets|transition_charges|transition_dipole|excitation_energies|excitation_forces)\.npy|model|best|plots/(?:energy|forces|charges|dipole|stress|mm_forces|mm_potential|mm_potential_gradient|transition_charges|transition_dipole|excitation_energies|excitation_forces)\.(?:png|svg)|artifacts/[a-z][a-z0-9_]*\.(?:npy|json)|checkpoints/epoch_[0-9]{6,}\.pt))?", path)
                 if match:
                     job_id, action = match.groups()
                     folder = manager.folder(job_id)
@@ -293,8 +294,8 @@ def make_server(root, port=8675, host="127.0.0.1"):
                             while chunk := stream.read(1024 * 1024):
                                 self.wfile.write(chunk)
                         return
-                    if action in ("model", "best", "energy.npy", "forces.npy", "offsets.npy") or (action and action.startswith("checkpoints/")):
-                        if action in ("energy.npy", "forces.npy", "offsets.npy"):
+                    if action in ("model", "best") or action in PREDICTION_FILES or (action and action.startswith("checkpoints/")):
+                        if action in PREDICTION_FILES:
                             if manager.get(job_id)["status"] != "completed":
                                 raise ValueError("Prediction is not ready")
                             file = folder / action

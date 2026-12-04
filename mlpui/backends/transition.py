@@ -28,16 +28,33 @@ from .base import ModelBackend
 class TransitionBackend(ModelBackend):
     name = 'tensornet_transition'
     aliases = ('transition',)
-    label = 'TensorNet transition charges / dipoles'
-    web_supported = False
+    label = 'Transition charges / dipoles (TensorNet)'
+    web_supported = True
     supports_evaluation_artifacts = False
+    supports_evaluation_plots = True
     training_targets = ('transition_charges', 'transition_dipole', 'excitation_energies', 'excitation_forces')
     supports_batching = True
 
     def metadata(self):
-        return {**super().metadata(), 'architecture': 'tensornet_transition_v1',
-                'config_hint': 'Gas-phase TensorNet; per-state Sum q = 0 transition charges, '
-                               'mu = Sum q r (+ optional atomic dipoles); phase-less (per-state sign) loss.'}
+        return {**super().metadata(), 'architecture': 'tensornet_transition_v1', 'prediction': True,
+                'default_loss_weights': self.default_loss_weights(),
+                'units': {'transition_charges': 'e', 'transition_dipole': 'e*angstrom',
+                          'excitation_energies': 'energy unit', 'excitation_forces': 'energy unit/angstrom'},
+                'config_hint': 'Single-molecule datasets (fixed atom order). num_states and atom_index_embedding '
+                               'are set from the training labels; the diabatic head is initialised from '
+                               'sign-aligned label templates. Loss is per-state sign (phase) invariant.'}
+
+    def default_loss_weights(self):
+        return {'transition_charges': 1.0e4, 'transition_dipole': 400.0, 'excitation_energies': 1000.0}
+
+    def web_config(self):
+        """Recommended starting point for new Web jobs (diabatic head, M = S + 1).
+
+        num_states / atom_index_embedding are placeholders that configure_from_data
+        replaces with the values of the training set.
+        """
+        return {**self.default_config(), 'num_layers': 3, 'cutoff_upper': 8.0, 'max_num_neighbors': 128,
+                'num_states': 5, 'atom_index_embedding': 1, 'diabatic_states': 6}
 
     def default_config(self):
         return dict(schema_version=1, architecture='tensornet_transition_v1', precision=32,
@@ -92,6 +109,24 @@ class TransitionBackend(ModelBackend):
         if config['units'] != {'length': 'angstrom', 'charge': 'e', 'dipole': 'e*angstrom'}:
             raise ValueError('Transition model requires angstrom / e / e*angstrom after dataset conversion')
         return config
+
+    # ---- data-driven setup ------------------------------------------------------
+    def configure_from_data(self, config, data):
+        from mlpui.models.transition.init import dataset_summary, configure_from_data
+        return configure_from_data(self._config(config), dataset_summary(data))
+
+    def initialize_from_data(self, model, data):
+        """Template + residual-PCA diabatic basis and mean-energy offsets (diabatic head only)."""
+        if not getattr(model, 'diabatic', 0) or getattr(model, '_diabatic_initialized', False):
+            return None
+        if len(data) == 0 or 'transition_charges' not in data[0]:
+            return None
+        from mlpui.models.transition.init import diabatic_initialization
+        basis, e0 = diabatic_initialization(data, model.num_states, model.diabatic)
+        if e0 is None:
+            e0 = model.dia_energy0.detach().cpu().double().numpy()
+        model.init_diabatic(basis, e0)
+        return {'diabatic_init': 'templates+residual_pca', 'energy_offsets': [float(v) for v in e0]}
 
     def configure_targets(self, config, targets):
         if set(targets) - set(self.training_targets):

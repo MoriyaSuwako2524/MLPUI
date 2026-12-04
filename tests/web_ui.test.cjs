@@ -148,7 +148,7 @@ for (const family of ['tensornet_qmmm', 'tensornet-ext']) {
     ui.context.document.querySelectorAll=()=>[];
     ui.context.familyFixture=family;
     vm.runInContext("let datasetRecords=[]; backends={[familyFixture]:{training_targets:['energy','forces','mm_potential','mm_potential_gradient']}};",ui.context);
-    for(const [key,value] of Object.entries({'family':family,'task-type':'training','model-config':'{}','qmmm-baseline-mode':'residual_only','energy-scale':'1','length-scale':'1','dtype':'float64','device':'cpu','epochs':'2','batch-size':'1','learning-rate':'0.001','seed':'42','save-interval':'1','max-checkpoints':'2','test-interval':'1'}))ui.element(key).value=value;
+    for(const [key,value] of Object.entries({'family':family,'task-type':'training','model-config':'{}','qmmm-baseline-mode':'residual_only','energy-scale':'1','length-scale':'1','dtype':'float64','device':'cpu','epochs':'2','batch-size':'1','learning-rate':'0.001','seed':'42','save-interval':'1','max-checkpoints':'2','test-interval':'1','validation-interval':'1'}))ui.element(key).value=value;
     for(const key of ['z','pos','mm_pos','mm_charges','mm_offsets','energy','forces','mm_potential','mm_potential_gradient'])ui.element('file-'+key).value=key+'.npy';
     for(const [i,key] of ['energy','forces','mm_potential','mm_potential_gradient'].entries())ui.element('weight-'+key).value=String(i+1);
     vm.runInContext('updateBackendTargets(); result=payload();',ui.context);
@@ -160,3 +160,53 @@ for (const family of ['tensornet_qmmm', 'tensornet-ext']) {
     assert.equal(ui.context.result.train.length_scale,1);
   });
 }
+
+const TRANSITION_TARGETS=['transition_charges','transition_dipole','excitation_energies','excitation_forces'];
+function transitionForm(type) {
+  const ui=dashboard();
+  ui.context.structuredClone=structuredClone;
+  ui.context.document.querySelectorAll=()=>[];
+  vm.runInContext("let datasetRecords=[]; backends={tensornet_transition:{prediction:true,training_targets:"+JSON.stringify(TRANSITION_TARGETS)+"}};",ui.context);
+  for(const [key,value] of Object.entries({'family':'tensornet_transition','task-type':type,'model-config':'{"num_states":5}','energy-scale':'1','length-scale':'1','dtype':'float32','device':'cpu','epochs':'2','batch-size':'4','learning-rate':'0.0005','seed':'0','save-interval':'0','max-checkpoints':'2','test-interval':'1','validation-interval':'1','directory':'data','checkpoint':'model.pt'}))ui.element(key).value=value;
+  for(const key of ['z','pos','energy','forces',...TRANSITION_TARGETS])ui.element('file-'+key).value=key+'.npy';
+  for(const [key,value] of Object.entries({energy:'1',forces:'1',transition_charges:'10000',transition_dipole:'400',excitation_energies:'1000',excitation_forces:'0'}))ui.element('weight-'+key).value=value;
+  return ui;
+}
+
+test('transition training sends only transition targets and their label files',()=>{
+  const ui=transitionForm('training');
+  vm.runInContext('updateBackendTargets(); result=payload();',ui.context);
+  const result=JSON.parse(JSON.stringify(ui.context.result));
+  assert.equal(result.family,'tensornet_transition');
+  assert.deepEqual(result.training.loss_weights,{transition_charges:10000,transition_dipole:400,excitation_energies:1000});
+  assert.equal(result.train.files.transition_charges,'transition_charges.npy');
+  assert.equal(result.train.files.excitation_forces,undefined);
+  assert.equal(result.train.files.energy,undefined);
+  assert.equal(ui.element('weight-energy').disabled,true);
+  ui.element('weight-excitation_forces').value='1000';
+  vm.runInContext('result=payload();',ui.context);
+  assert.equal(ui.context.result.training.loss_weights.excitation_forces,1000);
+  assert.equal(ui.context.result.train.files.excitation_forces,'excitation_forces.npy');
+});
+
+test('transition prediction uses the checkpoint and structures only',()=>{
+  const ui=transitionForm('prediction');
+  vm.runInContext('result=payload();',ui.context);
+  const result=JSON.parse(JSON.stringify(ui.context.result));
+  assert.equal(result.task_type,'prediction');
+  assert.equal(result.family,'tensornet_transition');
+  assert.equal(result.checkpoint,'model.pt');
+  assert.equal(result.model_config,undefined);
+  assert.deepEqual(Object.keys(result.prediction.files).sort(),['pos','z']);
+});
+
+test('transition prediction results list the transition arrays',()=>{
+  const ui=dashboard();
+  ui.render(job({family:'tensornet_transition',task_type:'prediction',summary:{prediction:{samples:4}},
+    prediction:{family:'tensornet_transition',samples:4,num_states:3,units:{transition_charges:'e',transition_dipole:'e*angstrom'},
+      files:['transition_charges.npy','transition_dipole.npy','offsets.npy']}}));
+  const html=ui.element('prediction-results').innerHTML;
+  assert.match(html,/3 states/);
+  assert.match(html,/transition_dipole.npy/);
+  assert.doesNotMatch(html,/energy.npy/);
+});

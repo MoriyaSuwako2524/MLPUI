@@ -12,7 +12,10 @@ def save_parity_plots(pairs, metrics, directory, *, should_stop=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     titles = {"energy": "Energy", "forces": "Forces", "charges": "Atomic charges",
-              "dipole": "Dipole", "stress": "Stress"}
+              "dipole": "Dipole", "stress": "Stress",
+              "transition_charges": "Transition charges (sign-aligned)",
+              "transition_dipole": "Transition dipole (sign-aligned)",
+              "excitation_energies": "Excitation energies", "excitation_forces": "Excitation forces"}
     artifacts = {}
     for key, chunks in pairs.items():
         if should_stop is not None and should_stop():

@@ -35,6 +35,22 @@ np.save(folder / 'forces.npy', np.zeros((1, 2, 3)))
 for family, config in presets().items():
     if family == 'uma':
         continue  # UMA is an optional inference runtime, not a bundled trainer.
+    if family == 'tensornet_transition':
+        from mlpui.backends import get_backend
+        tdir = folder / 'transition'
+        tdir.mkdir()
+        np.save(tdir / 'z.npy', [[1, 1]])
+        np.save(tdir / 'pos.npy', [[[0., 0., 0.], [1., 0., 0.]]])
+        np.save(tdir / 'transition_charges.npy', [[[0.1], [-0.1]]])
+        np.save(tdir / 'transition_dipole.npy', [[[-0.1, 0., 0.]]])
+        np.save(tdir / 'excitation_energies.npy', [[3.0]])
+        config.update(embedding_dimension=8, num_rbf=4, num_layers=1)
+        backend = get_backend(family)
+        config, _ = backend.configure_from_data(config, NpyDataset(tdir))
+        trainer = Trainer(family, config, TrainingConfig(epochs=1, loss_weights=backend.default_loss_weights()))
+        trainer.fit(tdir, output_dir=tdir / 'run')
+        assert trainer.evaluate(tdir)['samples'] == 1
+        continue  # Excited-state properties only; no ASE energy/forces calculator.
     if family == 'newtonnet':
         config.update(n_features=8, n_basis=4, n_interactions=1)
     elif family in ('torchmdnet', 'tensornet_qmmm', 'tensornet-ext'):

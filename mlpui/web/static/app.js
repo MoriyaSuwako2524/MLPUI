@@ -20,7 +20,11 @@ async function api(path, payload) {
 function text(id) { return $(id).value.trim(); }
 function number(id) { const v=Number(text(id)); if(!text(id)||!Number.isFinite(v)) throw new Error('Enter a valid number'); return v; }
 function groups(id) { return text(id).split(',').map(v=>v.trim()).filter(Boolean); }
+const TARGETS=['energy','forces','charges','mm_forces','mm_potential','mm_potential_gradient','transition_charges','transition_dipole','excitation_energies','excitation_forces'];
+const TRANSITION='tensornet_transition';
+const predictable=family=>family==='uma'||!!backends[family]?.prediction;
 function predictionPayload(){
+  if(text('family')===TRANSITION) return transitionPredictionPayload();
   if(!text('checkpoint')) throw new Error('UMA prediction requires a checkpoint path');
   const selected=datasetRecords.find(d=>d.id===text('managed-train'));
   let model; try {model=JSON.parse(text('model-config'));} catch {throw new Error('Invalid UMA configuration JSON');}
@@ -31,20 +35,30 @@ function predictionPayload(){
   return {task_type:'prediction',family:'uma',name:text('name'),checkpoint:text('checkpoint'),model_config:model,
     prediction:spec,training:{device:text('device'),dtype:text('dtype')}};
 }
+function transitionPredictionPayload(){
+  if(!text('checkpoint')) throw new Error('Transition prediction requires a trained model path');
+  const selected=datasetRecords.find(d=>d.id===text('managed-train'));
+  const files={};
+  for(const key of ['z','pos','offsets','charge']) if(text('file-'+key)) files[key]=text('file-'+key);
+  const spec=selected?structuredClone(selected.spec):{directory:text('directory'),files,length_scale:number('length-scale')};
+  if(!selected&&groups('shards').length) spec.shards=groups('shards');
+  return {task_type:'prediction',family:TRANSITION,name:text('name'),checkpoint:text('checkpoint'),
+    prediction:spec,training:{device:text('device'),dtype:text('dtype')}};
+}
 function payload() {
   if(text('task-type')==='prediction') return predictionPayload();
   const evaluating=text('task-type')!=='training';
   const selected=datasetRecords.find(d=>d.id===text('managed-train'));
   const weights={};
-  for(const key of ['energy','forces','charges','mm_forces','mm_potential','mm_potential_gradient']) {
+  for(const key of TARGETS) {
     if(!backends[text('family')]?.training_targets.includes(key)) continue;
     if(evaluating) {if($('eval-'+key).checked) weights[key]=1;}
     else if((key!=='charges'||$('train-charges').checked)&&number('weight-'+key)>0) weights[key]=number('weight-'+key);
   }
   if(!Object.keys(weights).length) throw new Error('Select at least one supported training or evaluation target');
   const files={};
-  for(const key of ['z','pos','energy','forces','charges','cell','pbc','offsets','mm_pos','mm_charges','mm_offsets','mm_forces','mm_potential','mm_potential_gradient','baseline_energy','baseline_forces','baseline_mm_forces','baseline_mm_potential','baseline_mm_potential_gradient','frame_index','source_index','short_contact']) {
-    if(['energy','forces','charges','mm_forces','mm_potential','mm_potential_gradient'].includes(key) && !(key in weights)) continue;
+  for(const key of ['z','pos','energy','forces','charges','transition_charges','transition_dipole','excitation_energies','excitation_forces','cell','pbc','offsets','mm_pos','mm_charges','mm_offsets','mm_forces','mm_potential','mm_potential_gradient','baseline_energy','baseline_forces','baseline_mm_forces','baseline_mm_potential','baseline_mm_potential_gradient','frame_index','source_index','short_contact']) {
+    if(TARGETS.includes(key) && !(key in weights)) continue;
     if(key.startsWith('mm_')||key.startsWith('baseline_')) {if(!['tensornet_qmmm','tensornet-ext'].includes(text('family'))) continue;}
     if(text('file-'+key)) files[key]=text('file-'+key);
   }
@@ -166,7 +180,9 @@ function renderDetail(job) {
   $('checkpoint-list').closest('.panel').hidden=evaluating;
   $('evaluation-panel').hidden=!evaluating||predicting;
   $('prediction-panel').hidden=!predicting;
-  $('prediction-results').innerHTML=job.prediction?`<p>${job.prediction.samples} structures; energy in eV, forces in eV/angstrom. Forces are flattened; offsets identify each structure.</p>`+['energy.npy','forces.npy','offsets.npy','prediction'].map(f=>`<a href="/api/jobs/${job.id}/${f}">Download ${f==='prediction'?'metadata JSON':f}</a>`).join(''):'No completed predictions yet';
+  const predictionFiles=job.prediction?.files||['energy.npy','forces.npy','offsets.npy'];
+  const predictionText=job.prediction?.family===TRANSITION?`${job.prediction.samples} structures, ${job.prediction.num_states} states; `+Object.entries(job.prediction.units||{}).map(([k,u])=>`${k} in ${u}`).join(', ')+'. Atomic arrays are flattened; offsets identify each structure. The sign of each state is arbitrary.':`${job.prediction?.samples} structures; energy in eV, forces in eV/angstrom. Forces are flattened; offsets identify each structure.`;
+  $('prediction-results').innerHTML=job.prediction?`<p>${escapeHTML(predictionText)}</p>`+[...predictionFiles,'prediction'].map(f=>`<a href="/api/jobs/${job.id}/${f}">Download ${f==='prediction'?'metadata JSON':f}</a>`).join(''):'No completed predictions yet';
   if(predicting&&job.status==='running') $('detail-status').textContent='Predicting';
   $('evaluation-artifacts-panel').hidden=!evaluating||predicting;
   $('download-evaluation').hidden=!job.evaluation;
@@ -219,7 +235,7 @@ async function refresh() {
   } catch(error) { $('connection').textContent='Connection or job retrieval failed'; notify(error.message); }
   finally { pollBusy=false; }
 }
-$('family').addEventListener('change',()=>{$('model-config').value=JSON.stringify(models[text('family')],null,2);syncQMMMConfig();updateBackendTargets();if(typeof setManagedFields==='function')setManagedFields();});
+$('family').addEventListener('change',()=>{$('model-config').value=JSON.stringify(models[text('family')],null,2);syncQMMMConfig();if(text('task-type')==='prediction')updateTaskType();else updateBackendTargets();if(typeof setManagedFields==='function')setManagedFields();});
 function updateBackendTargets() {
   const qmmm=['tensornet_qmmm','tensornet-ext'].includes(text('family'));
   $('qmmm-settings').hidden=!qmmm;
@@ -228,11 +244,26 @@ function updateBackendTargets() {
   const targets=backends[text('family')]?.training_targets||[];
   $('model-config-hint').textContent=backends[text('family')]?.config_hint||'Defaults work for new models; continuation requires the original architecture.';
   const evaluating=text('task-type')!=='training';
-  for(const key of ['energy','forces','charges','mm_forces','mm_potential','mm_potential_gradient']) {
+  const predicting=text('task-type')==='prediction';
+  const transition=text('family')===TRANSITION;
+  for(const key of TARGETS) {
     const supported=targets.includes(key);
     $('eval-'+key).disabled=!supported;
     $('weight-'+key).disabled=evaluating||!supported||(key==='charges'&&!$('train-charges').checked);
   }
+  for(const node of document.querySelectorAll('.transition-field')) node.hidden=!transition;
+  for(const node of document.querySelectorAll('.transition-file')) node.hidden=!transition||predicting;
+  for(const key of ['transition_charges','transition_dipole','excitation_energies','excitation_forces']) {
+    $('eval-'+key).closest('label').hidden=!transition||!evaluating||predicting;
+    $('weight-'+key).closest('label').hidden=!transition||evaluating;
+  }
+  for(const key of ['energy','forces']) {
+    $('weight-'+key).closest('label').hidden=evaluating||!targets.includes(key);
+    $('eval-'+key).closest('label').hidden=!evaluating||predicting||!targets.includes(key);
+  }
+  for(const id of ['file-energy','file-forces','file-charges']) $(id).closest('label').hidden=predicting||transition;
+  for(const id of ['train-charges','weight-charges','charge-constraint']) $(id).closest('label').hidden=(evaluating&&id!=='charge-constraint')||predicting||!targets.includes('charges');
+  $('eval-charges').closest('label').hidden=!evaluating||predicting||!targets.includes('charges');
   for(const key of ['mm_forces','mm_potential','mm_potential_gradient']) {
     $('eval-'+key).closest('label').hidden=!qmmm||!evaluating;
     $('weight-'+key).closest('label').hidden=!qmmm||evaluating;
@@ -256,12 +287,13 @@ $('qmmm-baseline-mode').addEventListener('change',updateBackendTargets);
 $('model-config').addEventListener('change',()=>{syncQMMMConfig();updateBackendTargets();});
 function updateTaskType() {
   const predicting=text('task-type')==='prediction';
-  for(const option of $('family').options) option.disabled=predicting?option.value!=='uma':option.value==='uma';
-  const family=predicting?'uma':text('family')==='uma'?'newtonnet':text('family');
+  for(const option of $('family').options) option.disabled=predicting?!predictable(option.value):option.value==='uma';
+  const family=predicting?(predictable(text('family'))?text('family'):'uma'):text('family')==='uma'?'newtonnet':text('family');
   if(text('family')!==family){$('family').value=family;$('model-config').value=JSON.stringify(models[family],null,2);}
-  if(predicting){$('file-charge').value='';$('file-spin').value='';$('dtype').value='float32';$('model-config').closest('details').open=true;}
-  $('dtype').disabled=predicting;
-  $('file-spin').closest('label').hidden=!predicting;
+  const umaPrediction=predicting&&family==='uma';
+  if(predicting){$('file-charge').value='';$('file-spin').value='';if(umaPrediction){$('dtype').value='float32';$('model-config').closest('details').open=true;}}
+  $('dtype').disabled=umaPrediction;
+  $('file-spin').closest('label').hidden=!umaPrediction;
   for(const id of ['file-energy','file-forces','file-charges','energy-scale','gradients']) $(id).closest('label').hidden=predicting;
   $('file-charge').closest('label').querySelector('small').textContent=predicting?'Optional total charge per structure; leave blank to use the model settings.':'Required for the hard constraint: charge.npy with shape [structures] or [structures, 1], in e.';
   const evaluating=text('task-type')!=='training';
@@ -281,11 +313,11 @@ function updateTaskType() {
   $('new-view').querySelector('.page-title p').textContent=evaluating?'Select a checkpoint and labeled NPY data to calculate errors. Configuration must match the model.':'Select a model, connect NumPy data and start training.';
   $('preview-result').textContent='Check files, array shapes and labels.';
   for(const id of ['eval-energy','eval-forces','eval-charges','charge-constraint']) if(predicting) $(id).closest('label').hidden=true;
-  if(!predicting) $('charge-constraint').closest('label').hidden=false;
+  if(!predicting) $('charge-constraint').closest('label').hidden=!(backends[text('family')]?.training_targets||[]).includes('charges');
   if(predicting){
     $('start').textContent='Submit prediction →';
-    $('new-view').querySelector('h1').textContent='Create UMA prediction job';
-    $('new-view').querySelector('.page-title p').textContent='Predict energy and forces from NPY structures. Reference labels are not required.';
+    $('new-view').querySelector('h1').textContent=umaPrediction?'Create UMA prediction job':'Create transition prediction job';
+    $('new-view').querySelector('.page-title p').textContent=umaPrediction?'Predict energy and forces from NPY structures. Reference labels are not required.':'Predict transition charges, transition dipoles and excitation energies/forces with a trained model. The model architecture is read from the checkpoint; structures must use its atom order.';
     $('checkpoint-hint').textContent='Required for prediction';
   }
 }

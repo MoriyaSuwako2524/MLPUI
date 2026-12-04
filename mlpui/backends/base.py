@@ -46,6 +46,8 @@ class ModelBackend(ABC):
     config_version = 1
     web_supported = True
     supports_evaluation_artifacts = True
+    # Parity plots need only (reference, prediction) pairs; defaults to artifact support.
+    supports_evaluation_plots = None
     training_targets = ("energy", "forces", "charges")
     # True when prepare_batch() can merge several structures into one forward pass.
     supports_batching = False
@@ -97,6 +99,21 @@ class ModelBackend(ABC):
 
     def validate_checkpoint_config(self, saved_config, requested_config):
         """Optional backend guard against changing physical semantics on load."""
+        return None
+
+    def configure_from_data(self, config, data):
+        """Adjust a new model's config to a training dataset; returns (config, notes).
+
+        Called before a fresh model is built (Web training). Identity by default.
+        """
+        return config, []
+
+    def initialize_from_data(self, model, data):
+        """Optional data-driven initialisation of a freshly built model.
+
+        Called once by Trainer.fit for new (not checkpoint-loaded) models; returns a
+        JSON-serialisable description or None.
+        """
         return None
 
     def prepare_sample(self, sample, device, dtype, *, model=None):

@@ -107,6 +107,11 @@ The eigen-decomposition backward replaces 1/(E_j − E_i) by a Lorentzian-broade
 d/(d² + ε²) (`TransitionTensorNet.EIG_BROADENING`, default 0.01) so near-degenerate spectra
 keep finite gradients. `model.init_diabatic(b, eps0)` sets the basis [N, M] and energies [M]
 (e.g. per-state sign-aligned label templates and mean excitation energies).
+`Trainer.fit` does this automatically for a new model (not for a loaded checkpoint, and not
+after a manual `init_diabatic` call): columns 0..S−1 are per-state sign-aligned mean label
+templates, columns S..M−1 the leading principal directions of the label charges after the
+templates are projected out, and eps0 the mean label excitation energies with extra diabats
+spaced 0.25 energy units above the highest state (`mlpui.models.transition.init`).
 
 Dataset field: `excitation_energies.npy` `[frames, S]` (or `[frames]` if S = 1), energy unit,
 scaled with `energy_scale`; it must agree with the other transition fields on S. Training it
@@ -160,3 +165,28 @@ NewtonNet contributes its final `atom_node` features; MACE its final-layer `num_
 scalars (nonperiodic graph built inside the model). `num_rbf`/`max_num_neighbors` apply to
 TensorNet only, and `atomic_dipoles` requires the TensorNet backbone. The total-charge input is
 used only by TensorNet.
+
+## Web UI
+
+`tensornet_transition` is available in the Web dashboard (`python -m mlpui.web`) for
+training, evaluation and prediction.
+
+* **Training.** Select *Transition charges / dipoles (TensorNet)*. The preset is a diabatic
+  head (`diabatic_states` = num_states + 1, 3 layers, 8 Å cutoff). `num_states` and
+  `atom_index_embedding` are placeholders: the worker reads the number of states from the
+  labels and the atom count from the structures (`configure_from_data`), checks that every
+  structure has the same atoms in the same order, and records any adjustment in `train.log`
+  and `model_config.json`. Default loss weights are transition charges 1e4, transition
+  dipole 400, excitation energies 1000; set the excitation-force weight > 0 to train
+  `excitation_forces`. Map `transition_charges.npy`, `transition_dipole.npy`,
+  `excitation_energies.npy` and (optional) `excitation_forces.npy` under *File mapping*.
+  The energy scale converts both excitation energies and excitation forces.
+* **Evaluation.** Choose a checkpoint; the architecture is read from it. Metrics and
+  hexbin parity plots use sign-aligned labels (the per-state sign that minimises the error).
+  Numeric artifact export is not implemented for this family.
+* **Prediction.** Choose *Job type → prediction* and the transition model. Inputs are
+  only `z`/`pos` (same atom order as training). Outputs: `transition_charges.npy`
+  [atoms, states] and, for diabatic models, `excitation_forces.npy` [atoms, 3], both
+  flattened over structures with `offsets.npy`; `transition_dipole.npy` [structures, states, 3]
+  and `excitation_energies.npy` [structures, states]. The sign of each state is arbitrary but
+  consistent between its charges and dipole.

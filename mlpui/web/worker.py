@@ -115,7 +115,17 @@ def run(folder):
         options = dict(settings.get("training", {}))
         options["device"] = device
         options["dtype"] = getattr(torch, options.get("dtype", "float32"))
-        trainer = Trainer(settings["family"], settings["model_config"], TrainingConfig(**options),
+        from mlpui.backends import get_backend
+        backend = get_backend(settings["family"])
+        model_config = settings["model_config"]
+        if settings.get("task_type", "training") == "training" and not settings.get("checkpoint"):
+            # e.g. transition models take num_states / atom count from the training labels.
+            model_config, notes = backend.configure_from_data(model_config, dataset(settings["train"]))
+            for note in notes:
+                print(f"Model configuration adjusted to data: {note}", flush=True)
+            if notes:
+                write_json(folder / "model_config.json", model_config)
+        trainer = Trainer(settings["family"], model_config, TrainingConfig(**options),
                           checkpoint=settings.get("checkpoint"))
         if settings.get("task_type") == "evaluation":
             data = dataset(settings["evaluation"])
@@ -134,7 +144,8 @@ def run(folder):
                 }
                 result = trainer.evaluate(data, on_progress=progress,
                                           plot_dir=folder / "plots",
-                                          artifact_dir=folder / "artifacts",
+                                          artifact_dir=(folder / "artifacts"
+                                                        if backend.supports_evaluation_artifacts else None),
                                           artifact_metadata=provenance,
                                           should_stop=lambda: (folder / "stop").exists())
             except TrainingStopped:

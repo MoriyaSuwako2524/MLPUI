@@ -9,7 +9,8 @@ from mlpui.backends import get_backend, registered_backends
 
 def presets():
     from mlpui.web.prediction import DEFAULT_CONFIG
-    return {**{backend.name: backend.default_config() for backend in registered_backends() if backend.web_supported}, "uma": dict(DEFAULT_CONFIG)}
+    return {**{backend.name: getattr(backend, "web_config", backend.default_config)()
+               for backend in registered_backends() if backend.web_supported}, "uma": dict(DEFAULT_CONFIG)}
 
 
 def backend_metadata():
@@ -23,6 +24,17 @@ def dataset(spec):
     options.pop("dataset_id", None)
     options.pop("dataset_name", None)
     return (NpyShards if "shards" in options else NpyDataset)(directory, **options)
+
+
+def saved_model_config(path):
+    """model_config stored in an MLPUI checkpoint (tensors only, no code execution)."""
+    import torch
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError("Checkpoint file does not exist")
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    config = checkpoint.get("model_config") if isinstance(checkpoint, dict) else None
+    return copy.deepcopy(config) if isinstance(config, dict) and config else None
 
 
 def normalize(payload):
@@ -57,6 +69,12 @@ def normalize(payload):
     if not isinstance(value.get("model_config"), dict) or not value["model_config"]:
         raise ValueError("Model configuration must be a nonempty JSON object")
     options = dict(value.get("training", {}))
+    backend = get_backend(value["family"])
+    if "loss_weights" not in options and hasattr(backend, "default_loss_weights"):
+        options["loss_weights"] = backend.default_loss_weights()
+    if value.get("checkpoint") and backend.name == "tensornet_transition":
+        # Architecture comes from the checkpoint; the form's JSON is only a starting point.
+        value["model_config"] = saved_model_config(value["checkpoint"]) or value.get("model_config")
     dtype = options.get("dtype", "float32")
     if dtype not in ("float32", "float64"):
         raise ValueError("Precision must be float32 or float64")
@@ -125,6 +143,8 @@ def inspect_data(settings):
     model_config = get_backend(settings["family"]).settings(settings["model_config"])
     if model_config.get("charge_constraint", False):
         labels.add("charge")
+    if settings["family"] == "tensornet_transition":
+        transition_config = get_backend(settings["family"])._config(model_config)
     for key in ("train", "validation", "test", "evaluation"):
         if key not in settings:
             continue
@@ -156,7 +176,25 @@ def inspect_data(settings):
                 from mlpui.external_models import load_external_checkpoint
                 load_external_checkpoint(settings["checkpoint"], family=settings["family"],
                                          model_config=config, device="cpu")
+        transition = None
+        if settings["family"] == "tensornet_transition":
+            from mlpui.models.transition.init import dataset_summary
+            backend = get_backend(settings["family"])
+            notes = []
+            if key == "train" and not settings.get("checkpoint"):
+                transition_config, notes = backend.configure_from_data(transition_config, data)
+            summary = dataset_summary(data)
+            if transition_config["atom_index_embedding"] and (
+                    not summary["fixed_order"] or summary["atoms"] != transition_config["atom_index_embedding"]):
+                raise ValueError(f"{key}: atom order/count differs from the model "
+                                 f"({transition_config['atom_index_embedding']} atoms, fixed ordering required)")
+            if summary["states"] is not None and summary["states"] != transition_config["num_states"]:
+                raise ValueError(f"{key}: labels have {summary['states']} states, model has "
+                                 f"{transition_config['num_states']}")
+            transition = {"atoms": summary["atoms"], "states": summary["states"], "model_adjustments": notes}
         result[key] = {"samples": len(data), "groups": len(parts),
                        "fields": sorted(fields), "first_atoms": len(data[0]["z"]),
                        "first_mm_points": len(data[0].get("mm_pos", []))}
+        if transition is not None:
+            result[key]["transition"] = transition
     return result

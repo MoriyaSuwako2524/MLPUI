@@ -117,6 +117,8 @@ class Trainer:
                 trusted_checkpoint=trusted_checkpoint).model
         else:
             self.model = self.backend.build_model(self.model_config)
+        self.fresh_model = checkpoint is None
+        self.data_initialization = None
         self.model.to(device=self.config.device, dtype=self.config.dtype)
         if getattr(self.model, "charge_constraint", False):
             self.model_config["charge_constraint"] = True
@@ -259,8 +261,13 @@ class Trainer:
         Energy is per structure; forces are pooled over all Cartesian components.
         Metrics use the dataset's converted units, with no energy-offset fitting.
         """
-        if (plot_dir is not None or artifact_dir is not None) and not getattr(getattr(self, "backend", None), "supports_evaluation_artifacts", True):
-            raise ValueError("QMMM plot/artifact export is not implemented; use numeric evaluate() metrics")
+        backend = getattr(self, "backend", None)
+        artifacts_ok = getattr(backend, "supports_evaluation_artifacts", True)
+        plots_ok = getattr(backend, "supports_evaluation_plots", None)
+        plots_ok = artifacts_ok if plots_ok is None else plots_ok
+        if (artifact_dir is not None and not artifacts_ok) or (plot_dir is not None and not plots_ok):
+            raise ValueError(f"{'Plot' if artifact_dir is None else 'Artifact'} export is not implemented "
+                             "for this backend; use numeric evaluate() metrics")
         data = data if isinstance(data, (NpyDataset, NpyShards)) else NpyDataset(data)
         self.model.eval()
         totals = {key: dict(count=0, absolute=0., squared=0.) for key in self.config.loss_weights}
@@ -343,6 +350,12 @@ class Trainer:
                 missing = set(self.config.loss_weights) - fields
                 if missing:
                     raise ValueError(f"Dataset missing labels: {sorted(missing)}")
+        if getattr(self, "fresh_model", False) and not self.history:
+            # Backend hook (e.g. transition diabatic basis from label templates); once per new model.
+            self.data_initialization = self.backend.initialize_from_data(self.model, train)
+            self.fresh_model = False
+            if self.data_initialization:
+                print(f"Data-driven initialisation: {self.data_initialization}", flush=True)
         rng = np.random.default_rng(self.config.seed)
         for _ in range(self.config.epochs):
             check_stop()

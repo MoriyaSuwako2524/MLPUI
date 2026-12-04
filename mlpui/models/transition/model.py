@@ -239,6 +239,7 @@ class TransitionTensorNet(nn.Module):
             out.append(value)
         self.dia_basis.copy_(out[0])
         self.dia_energy0.copy_(out[1])
+        self._diabatic_initialized = True   # Trainer.fit will not re-initialise from data
 
     def diabatic_hamiltonian(self, x, batch, count):
         """H [B, M, M] = diag(eps0) + sum over atoms of symmetric atomic contributions."""
